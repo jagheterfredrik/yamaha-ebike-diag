@@ -1,0 +1,11 @@
+# Yamaha software and documents (copyrighted, not ours to publish)
+download/
+docs/
+# raw reads from a specific bike
+reads/
+# local tooling
+.venv/
+.claude/
+__pycache__/
+*.pyc
+.DS_Store

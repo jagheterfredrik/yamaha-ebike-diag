@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>E-bike diagnostics</title>
+<meta name="claude:search" content="An unofficial browser-based diagnostic reader for Yamaha e-bike drive units and batteries, talking to the display over Web Serial. You connect over USB, then read battery health, charge history, mileage, drive-unit test values and stored malfunction codes with display error codes, and download raw memory dumps. It looks like an engineering datasheet with a blue title strip, large figures and a live frame log.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Space+Grotesk:wght@600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a0d18);--ink:light-dark(#0b0d12,#e8ebf5);--mut:light-dark(#5a6275,#9aa3b8);--zone:light-dark(#eef2ff,#131a30);--line:light-dark(#d5dcf2,#232c48);--cob:#1240e0;--bad:light-dark(#c4152b,#ff6b7d);--ok:light-dark(#0a7a3d,#4cd38a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,.fig b{font-family:"Space Grotesk",Inter,system-ui,sans-serif;font-weight:600}
+.band{padding-block:clamp(20px,3vw,40px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+header{background:var(--cob);color:#fff}
+header .wrap{display:flex;flex-wrap:wrap;gap:16px 24px;align-items:center;justify-content:space-between}
+h1{font-size:clamp(32px,5vw,48px);line-height:1.05;margin:0}
+header p{margin:6px 0 0;opacity:.85;font-size:15px}
+button,select{font:600 16px Inter,system-ui,sans-serif;min-height:44px;padding:0 18px;border-radius:8px;border:1px solid var(--line);background:var(--zone);color:var(--ink);cursor:pointer}
+button:focus-visible,select:focus-visible{outline:3px solid #ffb400;outline-offset:2px}
+button:disabled{opacity:.45;cursor:not-allowed}
+header button{background:#fff;color:var(--cob);border:0}
+header button.on{background:#0b1f4b;color:#fff}
+#status{font-size:15px;display:flex;align-items:center;gap:8px}
+#status i{width:10px;height:10px;border-radius:50%;background:#ffffff66;display:inline-block}
+#status.on i{background:#4cd38a}
+.bar{background:var(--zone);border-bottom:1px solid var(--line)}
+.bar .wrap{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.bar .sp{flex:1}
+#prog{height:4px;background:var(--cob);width:0;transition:width .15s}
+@media(prefers-reduced-motion:reduce){#prog{transition:none}}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:24px}
+section.panel{border:1px solid var(--line);border-radius:12px;padding:20px}
+h2{font-size:24px;margin:0 0 4px}
+.sub{color:var(--mut);font-size:14px;margin:0 0 16px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:16px 20px}
+.fig{border-top:2px solid var(--ink);padding-top:6px}
+.fig span{display:block;font-size:13px;color:var(--mut)}
+.fig b{font-size:30px;line-height:1.15}
+.fig small{font-size:15px;color:var(--mut);margin-left:3px}
+h3{font-size:15px;margin:22px 0 8px}
+.rows div{display:grid;grid-template-columns:7.5em 1fr 3.5em;gap:10px;align-items:center;font-size:14px;margin:5px 0}
+.rows em{display:block;height:14px;background:var(--cob);border-radius:3px;font-style:normal}
+.rows s{text-decoration:none;text-align:right;font-variant-numeric:tabular-nums}
+.faults{list-style:none;margin:0;padding:0}
+.faults li{border-left:3px solid var(--bad);background:var(--zone);padding:10px 12px;margin:8px 0;border-radius:0 8px 8px 0;font-size:14px}
+.faults li b{display:block;font-size:15px}
+.empty{color:var(--mut);font-size:14px}
+.note{font-size:13px;color:var(--mut)}
+#log{background:var(--zone);border:1px solid var(--line);border-radius:12px;padding:12px;height:260px;overflow:auto;font:13px/1.5 ui-monospace,Menlo,monospace;white-space:pre}
+#log .tx{color:var(--cob)}:root[data-theme=dark] #log .tx{color:#8fa8ff}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) #log .tx{color:#8fa8ff}}
+#log .er{color:var(--bad)}
+#warn{background:#ffb400;color:#000;padding:12px 16px;display:none;font-size:15px}
+</style>
+</head>
+<body>
+<div id="warn"></div>
+<header class="band"><div class="wrap">
+  <div><h1>E-bike diagnostics</h1><p>Yamaha drive unit and battery, read-only, over a USB CAN adapter</p></div>
+  <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+    <div id="status"><i></i><span id="statusText">Not connected</span></div>
+    <button id="connect">Connect adapter</button>
+  </div>
+</div></header>
+<div class="bar band" style="padding-block:12px"><div class="wrap">
+  <button id="ping" disabled>Ping</button>
+  <button id="readBat" disabled>Read battery</button>
+  <button id="readDu" disabled>Read drive unit</button>
+  <span class="sp"></span>
+  <select id="unit" aria-label="Distance unit"><option value="km">km</option><option value="mi">miles</option></select>
+  <button id="dlDu" disabled>Download DU 1 KB</button>
+  <button id="dlJson" disabled>Export JSON</button>
+</div></div>
+<div id="prog"></div>
+<main class="band"><div class="wrap">
+  <div class="grid">
+    <section class="panel" id="bat">
+      <h2>Battery</h2><p class="sub" id="batWhen">Not read yet</p>
+      <div class="figs">
+        <div class="fig"><span>Voltage</span><b id="bVolt">–</b><small>V</small></div>
+        <div class="fig"><span>Remaining</span><b id="bCap">–</b><small>%</small></div>
+        <div class="fig"><span>Inside temperature</span><b id="bTemp">–</b><small>°C</small></div>
+        <div class="fig"><span>Charging cycles</span><b id="bCyc">–</b></div>
+        <div class="fig"><span>Since first charge</span><b id="bDays">–</b><small>days</small></div>
+        <div class="fig"><span>Mileage</span><b id="bOdo">–</b><small id="bOdoU">km</small></div>
+      </div>
+      <h3>Charge started from</h3>
+      <div class="rows" id="bHist"><p class="empty">Read the battery to see how full it usually was when charging started.</p></div>
+    </section>
+    <section class="panel" id="du">
+      <h2>Drive unit</h2><p class="sub" id="duWhen">Not read yet</p>
+      <div class="figs">
+        <div class="fig"><span>Speed sensor pulses (test)</span><b id="dSpd">–</b> <small>times</small></div>
+        <div class="fig"><span>Torque sensor ref.</span><b id="dTq">–</b><small>V</small></div>
+        <div class="fig"><span>Motor output current</span><b id="dCur">–</b><small>%</small></div>
+        <div class="fig"><span>Model code</span><b id="dModel">–</b></div>
+      </div>
+      <h3>Malfunction history</h3>
+      <ul class="faults" id="dFaults"><li class="empty" style="border:0;background:none;padding:0">Read the drive unit to see stored malfunctions.</li></ul>
+      <p class="note">These three are system-test readings. Speed sensor pulses count how often the wheel magnet passed the sensor; spin the rear wheel and read again to see it rise. At standstill it reads 0.</p>
+    </section>
+  </div>
+  <h2 style="margin-top:32px">Frame log</h2>
+  <p class="sub">Every frame sent (blue) and received. Only read commands are ever sent.</p>
+  <div id="log" role="log" aria-live="off"></div>
+</div></main>
+<footer class="band" style="border-top:1px solid var(--line);font-size:14px;color:var(--mut)"><div class="wrap">
+  Unofficial; not affiliated with or endorsed by Yamaha Motor. Read-only: this page never erases, writes or runs the motor.
+  Connect a USB cable to the display, then hold assist down + power for 2 s until it shows PC mode.
+  Protocol notes and source: <a href="https://github.com/jagheterfredrik/yamaha-ebike-diag" style="color:inherit">github.com/jagheterfredrik/yamaha-ebike-diag</a>.
+</div></footer>
+<script>
+{
+const $=id=>document.getElementById(id);
+const SYNC=0xAD,ID_SVC=0x6E4,ID_SVC_R=0x6F4,ID_MEM=0x6E0,ID_MEM_R=0x6F0,ID_MEM_D=0x6F1;
+const GW_INIT=[0xF0,0x03,0xF0,0x02];
+const hex=a=>Array.from(a,b=>b.toString(16).padStart(2,'0')).join(' ');
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+class DiagError extends Error{constructor(code,msg){super(`E${code} ${msg}`);this.code=code}}
+
+// ---------- framing
+const cksum=body=>(-body.reduce((a,b)=>a+b,0))&255;
+function frame(type,pl){const body=[(pl.length<<4)|type,...pl];return Uint8Array.from([SYNC,...body,cksum(body)])}
+function canFrame(id,data){const w=(id&0x7FF)|(data.length<<12);return frame(1,[w&255,w>>8,...data])}
+function describe(raw){
+  const type=raw[1]&15,pl=raw.slice(2,raw.length-1);
+  if(type===1&&pl.length>=2){const w=pl[0]|pl[1]<<8;return {type,pl,id:w&0x7FF,flag:!!(w&0x800),data:pl.slice(2,2+(w>>12)),txt:`CAN 0x${(w&0x7FF).toString(16).toUpperCase()} [${hex(pl.slice(2,2+(w>>12)))}]`}}
+  return {type,pl,txt:`type ${type} [${hex(pl)}]`};
+}
+
+// ---------- log
+const logEl=$('log');
+function log(cls,text){
+  const d=document.createElement('div');if(cls)d.className=cls;
+  d.textContent=`${new Date().toLocaleTimeString()}  ${text}`;
+  logEl.append(d);while(logEl.childElementCount>2000)logEl.firstChild.remove();
+  logEl.scrollTop=logEl.scrollHeight;
+}
+
+// ---------- link
+class Link{
+  constructor(port){this.port=port;this.buf=[];this.q=[];this.wait=[];this.timeout=1500}
+  async open(){
+    await this.port.open({baudRate:115200,dataBits:8,parity:'even',stopBits:1,bufferSize:4096});
+    try{await this.port.setSignals({requestToSend:true})}catch{}
+    this.writer=this.port.writable.getWriter();
+    this.reader=this.port.readable.getReader();
+    this.closed=this.pump();
+    await sleep(20);
+  }
+  async pump(){
+    try{for(;;){const {value,done}=await this.reader.read();if(done)break;for(const b of value)this.buf.push(b);this.parse()}}
+    catch(e){log('er',`read stopped: ${e.message}`)}
+  }
+  parse(){
+    const b=this.buf;
+    while(b.length){
+      if(b[0]!==SYNC){b.shift();continue}
+      if(b.length<2)return;
+      const n=(b[1]>>4)+3;if(b.length<n)return;
+      const raw=b.splice(0,n);
+      if(raw.slice(1).reduce((a,x)=>a+x,0)&255){log('er',`RX ${hex(raw)}  checksum error (E105)`);continue}
+      const f=describe(raw);log('',`RX ${hex(raw)}   ${f.txt}`);
+      this.q.push(f);this.wait.splice(0).forEach(r=>r());
+    }
+  }
+  async next(ms){
+    const end=Date.now()+ms;
+    while(!this.q.length){
+      const left=end-Date.now();if(left<=0)throw new DiagError(103,'receive timeout');
+      await new Promise(r=>{const t=setTimeout(r,left);this.wait.push(()=>{clearTimeout(t);r()})});
+    }
+    return this.q.shift();
+  }
+  async send(u8){log('tx',`TX ${hex(u8)}   ${describe(u8).txt}`);await this.writer.write(u8)}
+  async waitCan(ids){
+    const end=Date.now()+this.timeout;
+    for(;;){
+      const f=await this.next(Math.max(0,end-Date.now()));
+      if(f.type===6)continue;
+      if(f.type===1&&ids.includes(f.id)){if(f.flag)throw new DiagError(113,'unexpected flag bit');return f}
+    }
+  }
+  async init(){
+    this.q.length=0;
+    await this.send(frame(2,GW_INIT));
+    const end=Date.now()+this.timeout;
+    for(;;){const f=await this.next(Math.max(0,end-Date.now()));if(f.type===3){if(hex(f.pl)!==hex(GW_INIT))throw new DiagError(106,'unexpected gateway ack');return}}
+  }
+  async value(svc,idx=0){
+    for(let i=0;i<7;i++){
+      await this.send(canFrame(ID_SVC,[svc,idx]));
+      const d=(await this.waitCan([ID_SVC_R])).data;
+      if(d.length!==7)throw new DiagError(108,`svc ${svc}: length ${d.length}`);
+      if(d[0]!==svc||d[1]!==idx)throw new DiagError(106,`svc ${svc}/${idx}: echo mismatch`);
+      if(d[2]===0x10){await sleep(50);continue}
+      if(d[2]!==0)throw new DiagError(109,`response code error [${d[2].toString(16).padStart(2,'0')}]`);
+      return d.slice(3,7);
+    }
+    throw new DiagError(109,'device stayed busy');
+  }
+  async u32(svc,idx){const v=await this.value(svc,idx);return (v[0]|v[1]<<8|v[2]<<16|v[3]<<24)>>>0}
+  async memCmd(data){
+    await this.send(canFrame(ID_MEM,data));
+    const d=(await this.waitCan([ID_MEM_R])).data;
+    if(d.length!==2||d[0]!==data[0])throw new DiagError(106,'bad memory reply');
+    if(d[1]!==0)throw new DiagError(109,`memory read refused [${d[1].toString(16).padStart(2,'0')}]`);
+  }
+  async mem(len,addr,prog){
+    await this.memCmd([0x11]);await sleep(200);
+    await this.memCmd([0x12,len&255,len>>8,addr&255,addr>>8]);await sleep(50);
+    const out=[];
+    while(out.length<len){
+      await this.send(canFrame(ID_MEM,[0x13]));
+      const f=await this.waitCan([ID_MEM_D,ID_MEM_R]);
+      if(f.id===ID_MEM_R)throw new DiagError(109,'memory read refused');
+      out.push(...f.data);prog&&prog(Math.min(out.length,len)/len);
+      await sleep(10);
+    }
+    return Uint8Array.from(out.slice(0,len));
+  }
+  async close(){
+    try{this.reader&&await this.reader.cancel()}catch{}
+    try{this.reader&&this.reader.releaseLock()}catch{}
+    try{this.writer&&this.writer.releaseLock()}catch{}
+    try{await this.port.close()}catch{}
+  }
+}
+
+// ---------- decode
+const be16=(b,o)=>b[o]<<8|b[o+1];
+const be32=(b,o)=>((b[o]<<24)|(b[o+1]<<16)|(b[o+2]<<8)|b[o+3])>>>0;
+const le32=(b,o)=>(b[o]|b[o+1]<<8|b[o+2]<<16|b[o+3]<<24)>>>0;
+const s8=x=>x>127?x-256:x;
+const CODES={0x01:'No communication signals',0x10:'Disconnected',0x11:'Short-circuited',0x12:'Wiring failure between torque sensor and controller',0x13:'Wiring failure coil/circuit board',0x14:'Wiring failure coil/circuit board',0x20:'Abnormal no-load voltage',0x21:'Abnormal voltage (running, high constant voltage)',0x22:'Abnormal voltage (running, high constant voltage)',0x23:'Abnormal voltage (running, others)',0x24:'Abnormal voltage (running at low speed)',0x25:'Torque sensor or crank sensor failure',0x26:'Short-circuited or crank sensor failure',0x30:'Abnormal U-phase current sensor voltage',0x31:'Abnormal W-phase current sensor voltage',0x32:'Over current U phase',0x33:'Over current V phase',0x34:'Over current W phase',0x35:'Over current U phase',0x36:'Over current V phase',0x37:'Over current W phase',0x40:'Failure in data reading',0x41:'External memory data error',0x42:'EEPROM error',0x50:'Board temperature too low (−20 °C)',0x51:'Board temperature too high (125 °C)',0x52:'Board temperature sensor nearly detached',0x60:'3 lead wires disconnected',0x61:'Yellow lead disconnected (U)',0x62:'Blue lead disconnected (V)',0x63:'White lead disconnected (W)',0x70:'Red lead disconnected or short-circuited',0x71:'Black lead short-circuited',0x80:"Can't receive data from battery",0x81:'Battery voltage too high (45 V)',0x83:'Charging over current',0x84:'Discharging over current',0x85:'Under voltage',0x86:'Overcharging',0x87:'Cell temperature fault',0x88:'Short circuit',0x89:'AFE fault',0x8A:'FET temperature fault',0x8B:'Zero charging current',0x8C:'Charge time out',0x8D:'Charge time out (temperature)',0x90:'Abnormal DC current'};
+const codeName=c=>`0x${c.toString(16).toUpperCase().padStart(2,'0')}`;
+// Display error code per internal code: the program's table at 0x436E98 stores it as n, shown in hex (DU-01 manual codes)
+const DISP={};
+[[[0x01,0x10,0x11,0x12],31],[[0x13,0x14],32],[[0x20],33],[[0x21],34],[[0x22],35],[[0x23],36],[[0x24],37],[[0x25],38],[[0x26],39],
+ [[0x30,0x31],61],[[0x32,0x33,0x34,0x35,0x36,0x37],62],[[0x40],63],[[0x50,0x51,0x52],64],[[0x41,0x42],66],[[0x60,0x61,0x62,0x63],67],[[0x70,0x71],68],
+ [[0x80],71],[[0x81],73],[[0x83,0x84,0x85,0x86,0x87,0x88,0x89,0x8A,0x8B,0x8C,0x8D],74],[[0x90],79]].forEach(([cs,d])=>cs.forEach(c=>DISP[c]=d));
+const DEVICE={31:'Torque sensor',32:'Torque sensor',33:'Torque sensor',34:'Torque sensor',35:'Torque sensor',36:'Torque sensor',37:'Torque sensor',38:'Crank sensor',39:'Crank sensor',61:'Controller',62:'Motor',63:'Controller',64:'Controller',66:'Controller',67:'Motor',68:'Encoder',71:'Battery',73:'Battery',74:'Battery',79:'DC/DC converter'};
+const faultTitle=c=>DISP[c]?`Error ${DISP[c]} · ${DEVICE[DISP[c]]}`:`Code ${codeName(c)} · display code unknown`;
+
+async function readBattery(l){
+  const v=[];for(let i=0;i<4;i++)v.push(await l.value(0x03,i));
+  const u=v.map(x=>le32(x,0)),t=u[2]|0;
+  setProg(.1);
+  const odo=le32(await l.mem(8,0x0140),0);setProg(.2);
+  await l.value(0x11,0);
+  const blk=[];for(let i=0;i<64;i++){blk.push(...await l.value(0x12,i));setProg(.2+.8*(i+1)/64)}
+  await l.value(0x10,0);
+  const b=Uint8Array.from(blk);
+  return {read:new Date().toLocaleString(),nominal_raw:u[0],voltage:u[1]*0.05,temperature:t*0.1,capacity:u[3],odometer_raw:odo,
+    cycles:be16(b,0x4C),days:Math.floor(be32(b,0x56)/86400),
+    chargeStart:[['0–24 %',be16(b,0x60)],['25–49 %',be16(b,0x5E)],['50–74 %',be16(b,0x5C)],['75–100 %',be16(b,0x5A)]],
+    block:hex(b)};
+}
+async function readDu(l){
+  const u=[];for(let i=0;i<3;i++)u.push(await l.u32(0x02,i));
+  const blk=await l.mem(1024,0x0000,p=>setProg(p));
+  const recs=[];
+  for(let i=0;i<3;i++){const r=blk.slice(0x100+16*i,0x110+16*i);if(r[0])recs.push({code:r[0],timeOn:r[2],speed:r[5],cadence:r[6],torque:r[9]*0.02,battery:r[11],temp:s8(r[12])})}
+  const alt=Array.from(blk.slice(0xA0,0xB0)).filter(c=>c);
+  const model=String.fromCharCode(...blk.slice(4,10)).replace(/[^ -~]/g,'');
+  return {read:new Date().toLocaleString(),speedSensor:u[0],torqueRef:u[1]/10,motorCurrent:u[2],model,records:recs,altCodes:alt,block:hex(blk),_bin:blk};
+}
+
+// ---------- UI
+let link=null,busy=false,state={battery:null,driveUnit:null},serialApi=null;
+const actions=['ping','readBat','readDu'];
+function setProg(p){$('prog').style.width=`${Math.round(p*100)}%`}
+function setUi(){
+  const on=!!link;
+  $('connect').textContent=on?'Disconnect':'Connect adapter';$('connect').classList.toggle('on',on);
+  $('status').classList.toggle('on',on);
+  for(const id of actions)$(id).disabled=!on||busy;
+  $('dlDu').disabled=!state.driveUnit||busy;$('dlJson').disabled=!(state.battery||state.driveUnit)||busy;
+}
+function setStatus(t){$('statusText').textContent=t}
+async function run(label,fn){
+  if(busy)return;busy=true;setUi();setStatus(`${label}…`);setProg(0);
+  try{await link.init();await link.value(0x00,0);await fn();setStatus(`${label}: done`)}
+  catch(e){log('er',e.message);setStatus(`${label}: ${e.message}`)}
+  finally{busy=false;setProg(0);setUi()}
+}
+function km(raw){return $('unit').value==='km'?(raw/100):(raw*10/1609)}
+function renderBattery(){
+  const b=state.battery;if(!b)return;
+  $('batWhen').textContent=`Read ${b.read}`;
+  $('bVolt').textContent=b.voltage.toFixed(1);$('bCap').textContent=b.capacity;
+  $('bTemp').textContent=b.temperature.toFixed(1);$('bCyc').textContent=b.cycles.toLocaleString();
+  $('bDays').textContent=b.days.toLocaleString();
+  $('bOdo').textContent=Math.round(km(b.odometer_raw)).toLocaleString();$('bOdoU').textContent=$('unit').value==='km'?'km':'mi';
+  const max=Math.max(1,...b.chargeStart.map(x=>x[1]));
+  const el=$('bHist');el.replaceChildren();
+  for(const [lab,n] of b.chargeStart){
+    const row=document.createElement('div');
+    const a=document.createElement('span');a.textContent=lab;
+    const bar=document.createElement('span');const em=document.createElement('em');em.style.width=`${n/max*100}%`;bar.append(em);
+    const c=document.createElement('s');c.textContent=n;
+    row.append(a,bar,c);el.append(row);
+  }
+}
+function renderDu(){
+  const d=state.driveUnit;if(!d)return;
+  $('duWhen').textContent=`Read ${d.read}`;
+  $('dSpd').textContent=d.speedSensor;$('dTq').textContent=d.torqueRef.toFixed(1);$('dCur').textContent=d.motorCurrent;
+  $('dModel').textContent=d.model||'–';
+  const ul=$('dFaults');ul.replaceChildren();
+  const add=(title,detail)=>{const li=document.createElement('li');const b=document.createElement('b');b.textContent=title;li.append(b);if(detail)li.append(detail);ul.append(li)};
+  for(const r of d.records){
+    add(`${faultTitle(r.code)}`,
+      `${CODES[r.code]||'Unknown fault'} (internal ${codeName(r.code)}). ${Math.floor(r.timeOn/60)} h ${String(r.timeOn%60).padStart(2,'0')} min after switch-on · ${r.speed} km/h · ${r.cadence} rpm · battery ${r.battery} V · ${r.temp} °C · torque ref. ${r.torque.toFixed(2)} V`);
+  }
+  if(!d.records.length&&d.altCodes.length){
+    for(const c of d.altCodes)add(faultTitle(c),CODES[c]?`${CODES[c]} (internal ${codeName(c)}, newer-layout list)`:'Not in the 2018 Yamaha software’s code table (newer-layout list)');
+  }
+  if(!ul.childElementCount){const li=document.createElement('li');li.className='empty';li.style.cssText='border:0;background:none;padding:0';li.textContent='No stored malfunctions.';ul.append(li)}
+}
+function download(name,data,type){
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+const stamp=()=>{const d=new Date(),p=n=>String(n).padStart(2,'0');return `${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`};
+
+$('connect').onclick=async()=>{
+  if(link){await link.close();link=null;setStatus('Not connected');setUi();return}
+  try{
+    const port=await serialApi.requestPort({filters:[{usbVendorId:0x0483,usbProductId:0x5740}]});
+    link=new Link(port);await link.open();setStatus('Connected');log('','port opened at 115200 8E1');
+  }catch(e){link=null;if(e.name!=='NotFoundError'){log('er',e.message);setStatus(e.message)}}
+  setUi();
+};
+$('ping').onclick=()=>run('Ping',async()=>log('','adapter and bike answered'));
+$('readBat').onclick=()=>run('Battery',async()=>{state.battery=await readBattery(link);renderBattery()});
+$('readDu').onclick=()=>run('Drive unit',async()=>{state.driveUnit=await readDu(link);renderDu()});
+$('unit').onchange=renderBattery;
+$('dlDu').onclick=()=>download(`du_${stamp()}.bin`,state.driveUnit._bin,'application/octet-stream');
+$('dlJson').onclick=()=>{const {_bin,...du}=state.driveUnit||{};download(`ebike_${stamp()}.json`,JSON.stringify({battery:state.battery,driveUnit:state.driveUnit?du:null},null,2),'application/json')};
+
+// ---------- demo mode (?demo): a simulated adapter, no hardware needed
+function demoPort(){
+  let ctl,mem=[],busyOnce=true;
+  const bat=new Uint8Array(256),du=new Uint8Array(1024);
+  const put16=(a,o,v)=>{a[o]=v>>8;a[o+1]=v&255},put32=(a,o,v)=>{put16(a,o,v>>>16);put16(a,o+2,v&65535)};
+  put16(bat,0x4C,312);put32(bat,0x56,1500*86400);put16(bat,0x60,12);put16(bat,0x5E,88);put16(bat,0x5C,190);put16(bat,0x5A,22);
+  du.set([0x50,0x58,0x30,0x53,0x37,0x30],4);du.set([0x25,0,75,0,0,24,80,0,0,100,0,36,0xFB,0,0,0],0x100);
+  const odo=[0x40,0xE2,0x01,0x00,0,0,0,0];
+  const reply=u=>ctl.enqueue(u);
+  const handle=raw=>{
+    const f=describe(raw);
+    reply(frame(6,[0]));
+    if(f.type===2){reply(frame(3,f.pl));return}
+    const d=f.data;
+    if(f.id===ID_SVC){
+      const [svc,idx]=d;let v=[0,0,0,0];
+      if(svc===0x12&&idx===3&&busyOnce){busyOnce=false;reply(canFrame(ID_SVC_R,[svc,idx,0x10,0,0,0,0]));return}
+      const le=n=>[n&255,n>>8&255,n>>16&255,n>>>24];
+      if(svc===0x03)v=le([11000,752,(-35)>>>0,64][idx]);
+      if(svc===0x02)v=le([0,5,0][idx]);
+      if(svc===0x12)v=Array.from(bat.slice(idx*4,idx*4+4));
+      reply(canFrame(ID_SVC_R,[svc,idx,0,...v]));
+    }else if(f.id===ID_MEM){
+      if(d[0]===0x11)reply(canFrame(ID_MEM_R,[0x11,0]));
+      else if(d[0]===0x12){const len=d[1]|d[2]<<8,addr=d[3]|d[4]<<8;if(addr>=0x400){reply(canFrame(ID_MEM_R,[0x12,2]));return}mem=addr===0x140?odo.slice(0,len):Array.from(du.slice(addr,addr+len));reply(canFrame(ID_MEM_R,[0x12,0]))}
+      else if(d[0]===0x13)reply(canFrame(ID_MEM_D,mem.splice(0,8)));
+    }
+  };
+  let inBuf=[];
+  return {
+    async open(){},async setSignals(){},async close(){},
+    readable:new ReadableStream({start(c){ctl=c}}),
+    writable:new WritableStream({write(chunk){for(const b of chunk)inBuf.push(b);
+      while(inBuf.length>=3&&inBuf.length>=(inBuf[1]>>4)+3){const n=(inBuf[1]>>4)+3;const raw=Uint8Array.from(inBuf.splice(0,n));setTimeout(()=>handle(raw),2)}}}),
+  };
+}
+const demo=new URLSearchParams(location.search).has('demo');
+serialApi=demo?{requestPort:async()=>demoPort()}:navigator.serial;
+if(demo){
+  $('warn').style.display='block';$('warn').textContent='Demo mode: a simulated adapter with made-up values, no hardware is used.';
+}else if(!('serial' in navigator)){
+  $('warn').style.display='block';
+  $('warn').textContent='This browser has no Web Serial. Open the page in Chrome or Edge on a computer (served from localhost), or add ?demo to the address to try it with a simulated adapter.';
+  $('connect').disabled=true;
+}
+setUi();
+}
+</script>
+</body>
+</html>
