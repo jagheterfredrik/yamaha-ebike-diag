@@ -58,7 +58,7 @@ Same frame is reused by job 6 (`sub_412B40`).
 |---|---|---|
 | `0x6E4` | `0x6F4` | Main diagnostic service channel ("read value" protocol below) |
 | `0x6E0` | `0x6F0` / `0x6F1` | Second node, a command sequence that ends in an 8-byte raw read on `0x6F1` |
-| `0x2ED` | `0x2FD` | Single command `02 FF`; answer is a 1-byte status (job 6, then runs the 0x6E0 sequence) |
+| `0x2ED` | `0x2FD` | **Erase malfunction history**: single command `02 FF`, answer is a 1-byte status (job 6). The program then re-reads the 1 KB block to check the history is empty ("Erase failed" otherwise) |
 
 Which physical unit (drive unit, battery, display) owns which ID cannot be read from the code.
 Because the battery and the drive unit/display are separate screens, these are probably the
@@ -77,16 +77,16 @@ response DLC 7:  [svc, idx, status, v0, v1, v2, v3]     value = u32 LE
 | svc | idx | Used by (job #) | Notes |
 |---|---|---|---|
 | 0x00 | 0 | handshake after connect (`sub_4116F0`) | status *and* idx must be 0 |
-| 0x01 | 0 | job 0 (`sub_411870`) | info read |
-| 0xFF | 0 | job 1 (`sub_411960`) | info read |
+| 0x01 | 0 | job 0 (`sub_411870`, menu **Retry**) and the background link check (`sub_411760`) | status read, used to confirm the connection |
+| 0xFF | 0 | job 1 (`sub_411960`, menu **Drive Unit System off**, F4) | **switches the drive unit system off**. Not a read |
 | 0x03 | 0–3 | job 2/7 battery read (`sub_411A50`) | battery live values, see field map |
 | 0x02 | 0–2 | job 3/8 drive-unit read (`sub_4121B0`) | drive-unit test values, see field map |
 | 0x10 | 0 | job 9 / 2 | sent after the 0x12 loop (probably closes it) |
 | 0x11 | 0 | job 9 / 2 | sent before the 0x12 loop (probably opens it) |
 | 0x12 | 0–63 | job 9 / 2 | 64 × 4 bytes = a 256-byte battery data block, see field map |
-| 0x20 | param | job 4 (`sub_412840`) | idx comes from the caller |
-| 0x30 | 0 | job 5 (`sub_412940`) | starts an operation… |
-| 0x31 | 0 | job 5 | …then polled every 90 ms while a progress bar runs to 100 %; `v0 == 2` = done. Probably the "Erase" action |
+| 0x20 | 1 / 0 | job 4 (`sub_412840`, button **Display unit function check**) | lights all display segments; idx toggles on (1) and off (0) |
+| 0x30 | 0 | job 5 (`sub_412940`, button **Motor rotation check**) | starts turning the motor… |
+| 0x31 | 0 | job 5 | …then polled every 90 ms while a progress bar runs (about 50 polls, ~5 s). `v0 == 2` at any poll means "Can not detect motor rotation"; otherwise the result is "Motor working". `v0 > 2` → E106 |
 
 ### 0x6E0 memory read (jobs 2, 3, 6, 10)
 ```
@@ -103,6 +103,29 @@ TX 0x6E0 [13]                         → 0x6F1 [8 bytes]   repeat until `len` b
 **Readable range (tested on hardware):** only 0x000–0x3FF, which looks like a 1 KB EEPROM. A `[12 …]` setup for any address from 0x400 up to 0xFFF8 is refused with status `02` in the `0x6F0` reply.
 
 There is also an unused template `0x6E0 [10]` → `0x6F0 [10 00]`.
+
+## Jobs and what starts them
+
+The program runs each CAN conversation as a numbered "job" on a background thread (`sub_410E40`, dispatcher `sub_4117E0`). The menu commands that queue them, from the menu resources:
+
+| Job | Menu / button (command ID) | What goes on the bus | Effect on the bike |
+|---|---|---|---|
+| 0 | Retry (32811) | 0x6E4 svc 01 | none (status read) |
+| 1 | **Drive Unit System off**, F4 (32775) | 0x6E4 svc FF | **switches the system off** |
+| 2 | Battery, F3 (32773) | svc 03 ×4, then 0x6E0 read of 8 bytes at 0x140 | none |
+| 3 | Drive Unit/Display, F2 (32774) | svc 02 ×3, then 0x6E0 read of 1 KB | none |
+| 4 | **Display unit function check** (Check1, 32814) | svc 20, idx 1 = on / 0 = off | lights all display segments |
+| 5 | **Motor rotation check** (Check2, 32815) | svc 30, then svc 31 polled | **turns the motor** |
+| 6 | **Erase**, F6 (32790), after an "Erase malfunction history ?" prompt | 0x2ED [02 FF], then job 10 | **erases the malfunction history** |
+| 7 / 8 | Scan (32813) on the battery / drive-unit screens | same as jobs 2 / 3 | none |
+| 9 | Save (32820) on the battery screen | svc 11, svc 12 ×64, svc 10 | none |
+| 10 | Save, F12 (32784) on the drive-unit screen | 0x6E0 read of 1 KB | none |
+
+The Python client and web page implement only the jobs marked "none", and `yamaha_diag.py value` refuses svc 20, 30, 31 and FF.
+
+### Connection and link check
+
+After opening the port the thread sends the gateway filter frame (type 2), then the svc 00 handshake. It repeats the type-2 frame until the gateway acknowledges it, then sends the svc 00 handshake on a timer (500 ms, shortened to 100 ms once the link is up) and reads svc 01 once. So the drive unit sees a steady stream of requests whenever the program is connected. If a handshake fails with E104 the program closes the port and reconnects.
 
 ## Field map (where each on-screen value comes from)
 
@@ -284,6 +307,10 @@ The way to confirm these is to read again after a known ride or charge and compa
 
 ## Open questions
 * Battery and drive-unit data both come through **0x6E4 / 0x6E0**, so these IDs probably belong to the drive unit (or display), which relays battery data. The code does not prove this.
-* What svc 0x01, 0xFF and 0x20, and the svc 0x30/0x31 operation, are for (jobs 0, 1, 4, 5), and what the 0x2ED `02 FF` command does.
+* What the value returned by svc 0x01 means (the program only checks that the read succeeds).
 * The OK/Failed logic in `sub_406F20`, the meaning of the byte at document +287, and the gateway's type-6 frames.
 * Serial numbers (DU, battery, frame) appear to be typed in by the user on the print/save form. I found no code that reads them over CAN.
+
+## Related work
+
+[bobmorane83/Giant-CanBus](https://github.com/bobmorane83/Giant-CanBus) sniffed the CAN bus of a Giant Trance E+ 2019, whose SyncDrive Pro motor is a Yamaha PW-X. It is the same kind of bus, one layer down: it records the units' normal traffic at 500 kbit/s with a Raspberry Pi, while this document covers the diagnostic request/reply service that the display passes on to a PC. None of the diagnostic IDs here (0x6E0/0x6E4/0x2ED and their replies) appear in those logs, which is expected since no diagnostic tool was connected. About two-thirds of the logged frames are remote frames and many have random-looking 29-bit IDs, so parts of that capture look corrupted.

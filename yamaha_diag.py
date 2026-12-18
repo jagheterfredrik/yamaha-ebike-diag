@@ -2,10 +2,10 @@
 """Read-only client for the Yamaha e-Bike diagnostic USB/CAN adapter.
 
 Re-implements the protocol described in PROTOCOL.md (which was recovered from
-YAMAHA_e-Bike_diag.exe v2.0.0). Only *read* operations are implemented. The
-commands whose effect is unknown (0x6E4 svc 0x20 / 0x30 / 0x31 and the
-0x2ED [02 FF] command) are deliberately left out, since one of them is
-probably the "erase malfunction history" action.
+YAMAHA_e-Bike_diag.exe v2.0.0). Only *read* operations are implemented. The commands that act on the bike
+are deliberately left out and refused by `value`: 0x6E4 svc 0x20 (display
+function check), 0x30/0x31 (motor rotation check), 0xFF (drive unit system
+off) and 0x2ED [02 FF] (erase malfunction history).
 
 Requires pyserial:  pip install pyserial
 
@@ -52,6 +52,11 @@ class DiagError(Exception):
 
 
 # --------------------------------------------------------------------------- framing
+
+
+# 0x6E4 services that make the bike do something (from the original program's menus).
+UNSAFE_SVC = {0x20: "Display unit function check", 0x30: "Motor rotation check (start)",
+              0x31: "Motor rotation check (poll)", 0xFF: "Drive Unit System off"}
 
 def checksum(body: bytes) -> int:
     """Two's-complement of the byte sum, over everything after the 0xAD sync byte."""
@@ -404,7 +409,7 @@ def main(argv=None):
         s = sub.add_parser(name, help=f"read {name} values")
         s.add_argument("--quick", action="store_true", help="skip the block/memory reads")
         s.add_argument("--hex", action="store_true", help="also print the raw blocks")
-    s = sub.add_parser("value", help="raw 0x6E4 [svc, idx] read")
+    s = sub.add_parser("value", help="raw 0x6E4 [svc, idx] read (read-only services only)")
     s.add_argument("svc", type=lambda x: int(x, 0))
     s.add_argument("idx", type=lambda x: int(x, 0), nargs="?", default=0)
     s = sub.add_parser("dump", help="memory read via 0x6E0")
@@ -428,6 +433,8 @@ def main(argv=None):
     if not args.port:
         p.error("--port is required")
 
+    if args.cmd == "value" and args.svc in UNSAFE_SVC:
+        raise SystemExit(f"svc {args.svc:#04x} is '{UNSAFE_SVC[args.svc]}', which acts on the bike; refusing")
     a = Adapter.open(args.port, verbose=args.verbose, timeout=args.timeout)
     try:
         if not args.no_init:
